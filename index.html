@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32-C3 NFC NDEF Controller</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --primary: #3b82f6;
+      --primary-hover: #2563eb;
+      --success: #10b981;
+      --danger: #ef4444;
+      --warning: #f59e0b;
+    }
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
+    .container { max-width: 540px; margin: 0 auto; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    h1 { font-size: 1.25rem; margin: 0; }
+    .badge { padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: #334155; color: #cbd5e1; }
+    .badge.connected { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #059669; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+    .card h2 { font-size: 1rem; margin: 0 0 12px 0; color: #e2e8f0; }
+    button {
+      width: 100%; padding: 12px; border: none; border-radius: 8px; font-size: 0.95rem; font-weight: 600;
+      cursor: pointer; background: var(--primary); color: white; transition: 0.15s;
+    }
+    button:hover:not(:disabled) { background: var(--primary-hover); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.secondary { background: #334155; }
+    button.secondary:hover:not(:disabled) { background: #475569; }
+    button.danger { background: var(--danger); }
+    button.warning { background: var(--warning); color: #0f172a; }
+    .row { display: flex; gap: 10px; }
+    .row > * { flex: 1; }
+    label { display: block; font-size: 0.85rem; color: var(--muted); margin: 10px 0 4px; }
+    input, select, textarea {
+      width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: #0f172a; color: var(--text); font-size: 0.95rem;
+    }
+    .info-box {
+      background: #0f172a; border: 1px solid var(--border); border-radius: 8px; padding: 12px;
+      margin-top: 12px; font-size: 0.88rem; line-height: 1.5; word-break: break-word;
+    }
+    .advanced-toggle {
+      display: flex; align-items: center; gap: 10px; cursor: pointer; user-select: none;
+      padding: 8px 0; font-weight: 600; color: #fbbf24;
+    }
+    .advanced-toggle input { width: 18px; height: 18px; margin: 0; }
+    .hidden { display: none; }
+    #log {
+      font-family: monospace; font-size: 0.8rem; max-height: 130px; overflow-y: auto;
+      background: #090d16; padding: 10px; border-radius: 8px; color: #94a3b8;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>NFC NDEF Controller</h1>
+      <span id="bleStatus" class="badge">Disconnected</span>
+    </header>
+
+    <div class="card">
+      <button id="btnConnect" onclick="toggleConnect()">Connect to ESP32-NFC-Bridge</button>
+    </div>
+
+    <div class="card">
+      <h2>1. Read / Erase Tag</h2>
+      <div class="row">
+        <button id="btnScan" onclick="sendCmd({cmd:'scan'})" disabled>Scan & Read Tag</button>
+        <button id="btnErase" class="secondary" onclick="sendCmd({cmd:'erase'})" disabled>Erase Tag</button>
+      </div>
+      <div id="readResult" class="info-box">Tap "Scan & Read Tag" while holding an NTAG213/215 near the PN532.</div>
+    </div>
+
+    <div class="card">
+      <h2>2. Write NDEF Record</h2>
+      <label for="recordType">Record Type</label>
+      <select id="recordType" onchange="updateFormFields()">
+        <option value="url">URL / Website Link</option>
+        <option value="text">Plain Text</option>
+        <option value="vcard">Contact Card (vCard)</option>
+      </select>
+
+      <div id="fieldUrl">
+        <label for="inputUrl">URL (include https://)</label>
+        <input id="inputUrl" type="url" placeholder="https://example.com" value="https://" />
+      </div>
+
+      <div id="fieldText" class="hidden">
+        <label for="inputText">Text Message</label>
+        <textarea id="inputText" rows="3" placeholder="Enter plain text..."></textarea>
+      </div>
+
+      <div id="fieldVcard" class="hidden">
+        <label for="vcName">Full Name</label>
+        <input id="vcName" type="text" placeholder="Jane Doe" />
+        <label for="vcPhone">Phone Number</label>
+        <input id="vcPhone" type="tel" placeholder="+1234567890" />
+        <label for="vcEmail">Email</label>
+        <input id="vcEmail" type="email" placeholder="jane@example.com" />
+      </div>
+
+      <div style="margin-top: 14px;">
+        <button id="btnWrite" onclick="writeNdef()" disabled>Write NDEF to Tag</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <label class="advanced-toggle">
+        <input type="checkbox" id="chkAdvanced" onchange="toggleAdvanced()" />
+        Enable Advanced Features (Password & Lock)
+      </label>
+
+      <div id="advancedPanel" class="hidden">
+        <p style="font-size: 0.82rem; color: #fca5a5; margin-top: 4px;">
+          Warning: Setting a password restricts writes from page 4 onward. Permanent lock cannot be undone!
+        </p>
+
+        <label for="pwdInput">4-Byte Password (8 Hex Chars, e.g. 12345678)</label>
+        <input id="pwdInput" type="text" maxlength="8" placeholder="12345678" />
+        <label for="packInput">2-Byte PACK Acknowledge (4 Hex Chars, e.g. ABCD)</label>
+        <input id="packInput" type="text" maxlength="4" value="0000" />
+        <div style="margin-top: 10px;">
+          <button id="btnSetPwd" class="warning" onclick="setPassword()" disabled>Set Tag Password</button>
+        </div>
+
+        <hr style="border: 0; border-top: 1px solid var(--border); margin: 16px 0;" />
+
+        <button id="btnLock" class="danger" onclick="permanentLock()" disabled>Permanently Lock Tag (Read-Only)</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Activity Log</h2>
+      <div id="log">Ready. Chrome on Android + HTTPS required for Web Bluetooth.</div>
+    </div>
+  </div>
+
+  <script>
+    const NUS_SERVICE = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+    const NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
+    const NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";
+
+    let bleDevice = null;
+    let rxChar = null;
+    let txChar = null;
+    let rxBuffer = "";
+
+    function log(msg) {
+      const el = document.getElementById("log");
+      el.textContent += "\n> " + msg;
+      el.scrollTop = el.scrollHeight;
+    }
+
+    function setConnectedUI(connected) {
+      const badge = document.getElementById("bleStatus");
+      badge.textContent = connected ? "Connected" : "Disconnected";
+      badge.className = connected ? "badge connected" : "badge";
+      document.getElementById("btnConnect").textContent = connected ? "Disconnect" : "Connect to ESP32-NFC-Bridge";
+      ["btnScan", "btnErase", "btnWrite", "btnSetPwd", "btnLock"].forEach(id => {
+        document.getElementById(id).disabled = !connected;
+      });
+    }
+
+    async function toggleConnect() {
+      if (bleDevice && bleDevice.gatt.connected) {
+        bleDevice.gatt.disconnect();
+        return;
+      }
+      try {
+        log("Requesting BLE device...");
+        bleDevice = await navigator.bluetooth.requestDevice({
+          filters: [{ name: "ESP32-NFC-Bridge" }],
+          optionalServices: [NUS_SERVICE]
+        });
+        bleDevice.addEventListener("gattserverdisconnected", () => {
+          log("BLE Disconnected.");
+          setConnectedUI(false);
+        });
+        const server = await bleDevice.gatt.connect();
+        const service = await server.getPrimaryService(NUS_SERVICE);
+        rxChar = await service.getCharacteristic(NUS_RX);
+        txChar = await service.getCharacteristic(NUS_TX);
+        await txChar.startNotifications();
+        txChar.addEventListener("characteristicvaluechanged", onNotify);
+        setConnectedUI(true);
+        log("Connected to ESP32-NFC-Bridge!");
+        sendCmd({ cmd: "ping" });
+      } catch (err) {
+        log("Connection error: " + err.message);
+      }
+    }
+
+    function onNotify(event) {
+      const chunk = new TextDecoder().decode(event.target.value);
+      rxBuffer += chunk;
+      while (rxBuffer.includes("\n")) {
+        const idx = rxBuffer.indexOf("\n");
+        const line = rxBuffer.slice(0, idx).trim();
+        rxBuffer = rxBuffer.slice(idx + 1);
+        if (line) handleResponse(line);
+      }
+    }
+
+    function handleResponse(line) {
+      try {
+        const res = JSON.parse(line);
+        log("ESP32: " + line);
+        if (res.cmd === "scan") {
+          const box = document.getElementById("readResult");
+          if (res.status === "ok") {
+            const decoded = decodeNdefHex(res.ndef_hex);
+            box.innerHTML = `<strong>UID:</strong> ${res.uid}<br><strong>Tag Type:</strong> ${res.tag_type}<br><strong>Content:</strong> ${decoded}`;
+          } else {
+            box.textContent = "Error: " + res.msg;
+          }
+        } else if (res.msg) {
+          alert(res.status.toUpperCase() + ": " + res.msg);
+        }
+      } catch (e) {
+        log("Raw: " + line);
+      }
+    }
+
+    async function sendCmd(obj) {
+      if (!rxChar) return;
+      const data = new TextEncoder().encode(JSON.stringify(obj) + "\n");
+      for (let i = 0; i < data.length; i += 20) {
+        await rxChar.writeValue(data.slice(i, i + 20));
+      }
+    }
+
+    function updateFormFields() {
+      const t = document.getElementById("recordType").value;
+      document.getElementById("fieldUrl").classList.toggle("hidden", t !== "url");
+      document.getElementById("fieldText").classList.toggle("hidden", t !== "text");
+      document.getElementById("fieldVcard").classList.toggle("hidden", t !== "vcard");
+    }
+
+    function toggleAdvanced() {
+      const checked = document.getElementById("chkAdvanced").checked;
+      document.getElementById("advancedPanel").classList.toggle("hidden", !checked);
+    }
+
+    function bytesToHex(bytes) {
+      return Array.from(bytes).map(b => b.toString(16).padStart(2, "0")).join("");
+    }
+
+    function hexToBytes(hex) {
+      const out = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.substr(i * 2, 2), 16);
+      return out;
+    }
+
+    // Build standard NDEF message bytes
+    function buildNdefBytes() {
+      const type = document.getElementById("recordType").value;
+      const enc = new TextEncoder();
+      let typeBytes, payloadBytes, tnf = 0x01; // Well-Known
+
+      if (type === "url") {
+        let url = document.getElementById("inputUrl").value.trim();
+        let prefixCode = 0x00;
+        const prefixes = [
+          [0x01, "http://www."], [0x02, "https://www."],
+          [0x03, "http://"], [0x04, "https://"]
+        ];
+        for (const [code, pref] of prefixes) {
+          if (url.startsWith(pref)) {
+            prefixCode = code;
+            url = url.slice(pref.length);
+            break;
+          }
+        }
+        const urlBody = enc.encode(url);
+        typeBytes = new Uint8Array([0x55]); // 'U'
+        payloadBytes = new Uint8Array(1 + urlBody.length);
+        payloadBytes[0] = prefixCode;
+        payloadBytes.set(urlBody, 1);
+      } else if (type === "text") {
+        const txt = document.getElementById("inputText").value;
+        const lang = enc.encode("en");
+        const body = enc.encode(txt);
+        typeBytes = new Uint8Array([0x54]); // 'T'
+        payloadBytes = new Uint8Array(1 + lang.length + body.length);
+        payloadBytes[0] = lang.length;
+        payloadBytes.set(lang, 1);
+        payloadBytes.set(body, 1 + lang.length);
+      } else if (type === "vcard") {
+        const name = document.getElementById("vcName").value.trim();
+        const phone = document.getElementById("vcPhone").value.trim();
+        const email = document.getElementById("vcEmail").value.trim();
+        const vcardStr = `BEGIN:VCARD\r\nVERSION:3.0\r\nFN:${name}\r\nTEL:${phone}\r\nEMAIL:${email}\r\nEND:VCARD`;
+        tnf = 0x02; // MIME Media Type
+        typeBytes = enc.encode("text/vcard");
+        payloadBytes = enc.encode(vcardStr);
+      }
+
+      const shortRecord = payloadBytes.length < 256;
+      const header = 0x80 | 0x40 | (shortRecord ? 0x10 : 0x00) | tnf; // MB=1, ME=1, SR, TNF
+      const frame = [];
+      frame.push(header);
+      frame.push(typeBytes.length);
+      if (shortRecord) {
+        frame.push(payloadBytes.length);
+      } else {
+        const len = payloadBytes.length;
+        frame.push((len >> 24) & 0xff, (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff);
+      }
+      frame.push(...typeBytes);
+      frame.push(...payloadBytes);
+      return new Uint8Array(frame);
+    }
+
+    function decodeNdefHex(hex) {
+      if (!hex) return "(Empty Tag)";
+      try {
+        const b = hexToBytes(hex);
+        const flags = b[0];
+        const tnf = flags & 0x07;
+        const sr = (flags & 0x10) !== 0;
+        const il = (flags & 0x08) !== 0;
+        let idx = 1;
+        const typeLen = b[idx++];
+        let payloadLen = 0;
+        if (sr) {
+          payloadLen = b[idx++];
+        } else {
+          payloadLen = (b[idx] << 24) | (b[idx+1] << 16) | (b[idx+2] << 8) | b[idx+3];
+          idx += 4;
+        }
+        const idLen = il ? b[idx++] : 0;
+        const typeStr = new TextDecoder().decode(b.slice(idx, idx + typeLen));
+        idx += typeLen + idLen;
+        const payload = b.slice(idx, idx + payloadLen);
+
+        if (tnf === 0x01 && typeStr === "U") {
+          const map = { 0x00: "", 0x01: "http://www.", 0x02: "https://www.", 0x03: "http://", 0x04: "https://" };
+          const prefix = map[payload[0]] || "";
+          return "[URL] " + prefix + new TextDecoder().decode(payload.slice(1));
+        }
+        if (tnf === 0x01 && typeStr === "T") {
+          const langLen = payload[0] & 0x3F;
+          return "[Text] " + new TextDecoder().decode(payload.slice(1 + langLen));
+        }
+        return `[${typeStr}] ` + new TextDecoder().decode(payload);
+      } catch (e) {
+        return "Raw Hex: " + hex;
+      }
+    }
+
+    async function writeNdef() {
+      const ndefBytes = buildNdefBytes();
+      await sendCmd({ cmd: "write", ndef_hex: bytesToHex(ndefBytes) });
+    }
+
+    async function setPassword() {
+      const pwd = document.getElementById("pwdInput").value.trim().toUpperCase();
+      const pack = document.getElementById("packInput").value.trim().toUpperCase() || "0000";
+      if (!/^[0-9A-F]{8}$/.test(pwd)) {
+        alert("Password must be exactly 8 hexadecimal characters (e.g., 12345678).");
+        return;
+      }
+      if (!/^[0-9A-F]{4}$/.test(pack)) {
+        alert("PACK must be exactly 4 hexadecimal characters (e.g., ABCD).");
+        return;
+      }
+      if (confirm("Apply password protection to this tag?")) {
+        await sendCmd({ cmd: "set_password", pwd_hex: pwd, pack_hex: pack });
+      }
+    }
+
+    async function permanentLock() {
+      if (confirm("DANGER: This permanently locks the tag as read-only forever. Continue?")) {
+        await sendCmd({ cmd: "lock_permanent" });
+      }
+    }
+  </script>
+</body>
+</html>
